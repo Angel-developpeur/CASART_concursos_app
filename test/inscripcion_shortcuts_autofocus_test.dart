@@ -294,15 +294,7 @@ void main() {
           'Barro natural',
         );
 
-        // Seleccionar Rama Artesanal y Categoría de la Pieza 1
-        final p1RamaFinder = find.byKey(const ValueKey('p1_rama'));
-        await tester.ensureVisible(p1RamaFinder);
-        await tester.pumpAndSettle();
-        await tester.tap(p1RamaFinder);
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Alfarería').last);
-        await tester.pumpAndSettle();
-
+        // Seleccionar Categoría de la Pieza 1 (Rama Artesanal se asigna internamente con id = 1)
         final p1CatFinder = find.byKey(const ValueKey('p1_cat_1'));
         await tester.ensureVisible(p1CatFinder);
         await tester.pumpAndSettle();
@@ -500,14 +492,6 @@ void main() {
           find.widgetWithText(TextFormField, 'Material de Elaboración *'),
           'Barro policromado',
         );
-
-        final p1RamaFinder = find.byKey(const ValueKey('p1_rama'));
-        await tester.ensureVisible(p1RamaFinder);
-        await tester.pumpAndSettle();
-        await tester.tap(p1RamaFinder);
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Alfarería').last);
-        await tester.pumpAndSettle();
 
         final p1CatFinder = find.byKey(const ValueKey('p1_cat_1'));
         await tester.ensureVisible(p1CatFinder);

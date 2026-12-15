@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:casart_concursos_desktop/core/database/app_database.dart';
+import 'package:casart_concursos_desktop/core/utils/excel_reports_service.dart';
 import 'package:casart_concursos_desktop/core/utils/numero_a_letras.dart';
 
 void main() {
@@ -320,6 +321,91 @@ void main() {
       }
 
       expect(orderedGroups, equals(['COMUNES', 'GALARDONES', 'ESPECIALES']));
+    });
+
+    test('agruparGanadoresComoFormatoA ordena por categoría/subcategoría y luego Galardones/Especiales (para Formato A y B)', () {
+      final categoriasRows = [
+        {'id': 1, 'nombre': 'Alfarería'},
+        {'id': 2, 'nombre': 'Textiles'},
+      ];
+      final subcategoriasRows = [
+        {'id': 10, 'id_categoria': 1, 'nombre': 'Ollas'},
+        {'id': 11, 'id_categoria': 1, 'nombre': 'Juegos de té'},
+      ];
+
+      // Simular orden crudo SQL/API: primero todos los 1eros lugares, luego 2dos lugares, etc.
+      final premiaciones = [
+        {
+          'premiacion_id': 1,
+          'id_tipo_premio': 1,
+          'premiacion_lugar': 1,
+          'premio_id_categoria': null,
+          'premio_id_sub_categoria': null,
+        },
+        {
+          'premiacion_id': 2,
+          'id_tipo_premio': 2,
+          'premiacion_lugar': 1,
+          'premio_id_categoria': null,
+          'premio_id_sub_categoria': null,
+        },
+        {
+          'premiacion_id': 3,
+          'id_tipo_premio': 3,
+          'premiacion_lugar': 1,
+          'premio_id_categoria': 1,
+          'premio_id_sub_categoria': 10,
+        },
+        {
+          'premiacion_id': 4,
+          'id_tipo_premio': 3,
+          'premiacion_lugar': 1,
+          'premio_id_categoria': 1,
+          'premio_id_sub_categoria': 11,
+        },
+        {
+          'premiacion_id': 5,
+          'id_tipo_premio': 3,
+          'premiacion_lugar': 1,
+          'premio_id_categoria': 2,
+          'premio_id_sub_categoria': null,
+        },
+        {
+          'premiacion_id': 6,
+          'id_tipo_premio': 3,
+          'premiacion_lugar': 2,
+          'premio_id_categoria': 1,
+          'premio_id_sub_categoria': 10,
+        },
+        {
+          'premiacion_id': 7,
+          'id_tipo_premio': 3,
+          'premiacion_lugar': 2,
+          'premio_id_categoria': 2,
+          'premio_id_sub_categoria': null,
+        },
+      ];
+
+      final grupos = ExcelReportsService.agruparGanadoresComoFormatoA(
+        premiaciones: premiaciones,
+        categoriasRows: categoriasRows,
+        subcategoriasRows: subcategoriasRows,
+      );
+
+      expect(
+        grupos.map((g) => g.header).toList(),
+        equals([
+          'A. ALFARERÍA a.1 Ollas',
+          'A. ALFARERÍA a.2 Juegos de té',
+          'B. TEXTILES',
+          'GALARDONES',
+          'PREMIOS ESPECIALES',
+        ]),
+      );
+
+      final ordenAplanado = grupos.expand((g) => g.ganadores).map((p) => p['premiacion_id']).toList();
+      // Debe agrupar 1ro y 2do de Alfarería/Ollas juntos (3, 6), luego Juegos de té (4), luego Textiles (5, 7), luego Galardón (1) y Especial (2)
+      expect(ordenAplanado, equals([3, 6, 4, 5, 7, 1, 2]));
     });
   });
 }

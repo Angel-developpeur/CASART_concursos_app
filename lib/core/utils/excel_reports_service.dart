@@ -25,23 +25,15 @@ class ExcelReportsService {
     PremioRepository? premioRepo,
   }) async {
     try {
-      List<Map<String, dynamic>> categoriasRows = [];
-      List<Map<String, dynamic>> subcategoriasRows = [];
       List<Map<String, dynamic>> premiaciones = [];
 
       // 1. Obtener categorías y subcategorías
-      if (concurso.categorias.isNotEmpty) {
-        categoriasRows = concurso.categorias.map((c) => {
-          'id': c.id,
-          'nombre': c.nombre,
-          'id_concurso': c.idConcurso ?? concurso.id,
-        }).toList();
-        subcategoriasRows = concurso.categorias.expand((c) => c.subcategorias).map((s) => {
-          'id': s.id,
-          'nombre': s.nombre,
-          'id_categoria': s.idCategoria,
-        }).toList();
-      }
+      final catData = await _obtenerCategoriasYSubcategorias(
+        concurso: concurso,
+        dbHelper: dbHelper,
+      );
+      final categoriasRows = catData.categorias;
+      final subcategoriasRows = catData.subcategorias;
 
       // 2. Obtener todas las premiaciones otorgadas (vía repositorio / API)
       if (premioRepo != null) {
@@ -49,26 +41,10 @@ class ExcelReportsService {
       }
 
       // Fallback a base de datos local SQLite si dbHelper fue provisto y falta información
-      if (dbHelper != null && (premiaciones.isEmpty || categoriasRows.isEmpty)) {
+      if (dbHelper != null && premiaciones.isEmpty) {
         try {
           final db = await dbHelper.database;
-          if (categoriasRows.isEmpty) {
-            categoriasRows = await db.query(
-              'categoria_concurso',
-              where: 'id_concurso = ?',
-              whereArgs: [concurso.id],
-              orderBy: 'id ASC',
-            );
-            subcategoriasRows = await db.rawQuery('''
-              SELECT s.* FROM sub_categoria_concurso s
-              JOIN categoria_concurso c ON s.id_categoria = c.id
-              WHERE c.id_concurso = ?
-              ORDER BY s.id ASC
-            ''', [concurso.id]);
-          }
-
-          if (premiaciones.isEmpty) {
-            premiaciones = await db.rawQuery('''
+          premiaciones = await db.rawQuery('''
               SELECT 
                 pr.id as premiacion_id,
                 pr.lugar as premiacion_lugar,
@@ -103,7 +79,6 @@ class ExcelReportsService {
               WHERE pr.id_concurso = ?
               ORDER BY p.id_tipo_premio ASC, p.monto DESC, pr.lugar ASC, p.lugar ASC
             ''', [concurso.id]);
-          }
         } catch (_) {}
       }
 
@@ -169,7 +144,6 @@ class ExcelReportsService {
 
       int counter = 1;
       int currentRow = 3; // 0-indexed: Row 4
-      final Set<int> assignedPremiacionIds = {};
 
       void addGroupHeader(String title) {
         sheet.appendRow([TextCellValue(title)]);
@@ -243,144 +217,19 @@ class ExcelReportsService {
         sheet.cell(CellIndex.indexByColumnRow(columnIndex: 7, rowIndex: currentRow)).cellStyle =
             CellStyle(horizontalAlign: HorizontalAlign.Center);
 
-        assignedPremiacionIds.add(p['premiacion_id'] as int);
         currentRow++;
       }
 
-      // 4.1 Premios Comunes (id_tipo_premio = 3) agrupados por Categoría y Subcategoría
-      final comunes = premiaciones.where((p) => p['id_tipo_premio'] == 3).toList();
-      int catCounter = 0;
+      // 4. Agrupar premiaciones por Categoría/Subcategoría, Comunes sin categoría, Galardones, Especiales y Otros
+      final grupos = agruparGanadoresComoFormatoA(
+        premiaciones: premiaciones,
+        categoriasRows: categoriasRows,
+        subcategoriasRows: subcategoriasRows,
+      );
 
-      for (final cat in categoriasRows) {
-        final catId = cat['id'] as int;
-        final rawCatNombre = cat['nombre']?.toString().trim() ?? 'Categoría';
-        final catNombre = rawCatNombre.replaceFirst(RegExp(r'^[A-Za-z]\.\s*'), '');
-
-        final catSubs = subcategoriasRows.where((s) => s['id_categoria'] == catId).toList();
-
-        // Verificar si la categoría tiene ganadores antes de asignarle letra
-        bool hasWinners = false;
-        if (catSubs.isNotEmpty) {
-          final subIds = catSubs.map((s) => s['id'] as int).toList();
-          for (final sub in catSubs) {
-            final subId = sub['id'] as int;
-            final subWinners = comunes.where((p) {
-              final pCatId = p['premio_id_categoria'] ?? p['id_categoria_concurso'];
-              final pSubCatId = p['premio_id_sub_categoria'] ?? p['id_sub_categoria_concurso'];
-              return (pCatId == catId || pCatId == null) && pSubCatId == subId;
-            }).toList();
-            if (subWinners.isNotEmpty) {
-              hasWinners = true;
-              break;
-            }
-          }
-          if (!hasWinners) {
-            final directWinners = comunes.where((p) {
-              final pCatId = p['premio_id_categoria'] ?? p['id_categoria_concurso'];
-              final pSubCatId = p['premio_id_sub_categoria'] ?? p['id_sub_categoria_concurso'];
-              return pCatId == catId && (pSubCatId == null || !subIds.contains(pSubCatId));
-            }).toList();
-            if (directWinners.isNotEmpty) hasWinners = true;
-          }
-        } else {
-          final catWinners = comunes.where((p) {
-            final pCatId = p['premio_id_categoria'] ?? p['id_categoria_concurso'];
-            return pCatId == catId;
-          }).toList();
-          if (catWinners.isNotEmpty) hasWinners = true;
-        }
-
-        if (!hasWinners) continue;
-
-        final catLetter = _categoryLetter(catCounter++);
-        final catLetterLower = catLetter.toLowerCase();
-
-        if (catSubs.isNotEmpty) {
-          final subIds = catSubs.map((s) => s['id'] as int).toList();
-          int subCounter = 1;
-
-          for (final sub in catSubs) {
-            final subId = sub['id'] as int;
-            final rawSubNombre = sub['nombre']?.toString().trim() ?? 'Subcategoría';
-            final subNombre = rawSubNombre.replaceFirst(RegExp(r'^[a-zA-Z]\.\d+\s*'), '');
-
-            final subWinners = comunes.where((p) {
-              final pCatId = p['premio_id_categoria'] ?? p['id_categoria_concurso'];
-              final pSubCatId = p['premio_id_sub_categoria'] ?? p['id_sub_categoria_concurso'];
-              return (pCatId == catId || pCatId == null) && pSubCatId == subId;
-            }).toList();
-
-            if (subWinners.isNotEmpty) {
-              final subCode = '$catLetterLower.$subCounter';
-              addGroupHeader('$catLetter. ${catNombre.toUpperCase()} $subCode $subNombre');
-              for (final p in subWinners) {
-                addWinnerRow(p);
-              }
-              subCounter++;
-            }
-          }
-
-          // Ganadores de la categoría sin subcategoría
-          final directWinners = comunes.where((p) {
-            final pCatId = p['premio_id_categoria'] ?? p['id_categoria_concurso'];
-            final pSubCatId = p['premio_id_sub_categoria'] ?? p['id_sub_categoria_concurso'];
-            return pCatId == catId && (pSubCatId == null || !subIds.contains(pSubCatId));
-          }).toList();
-
-          if (directWinners.isNotEmpty) {
-            addGroupHeader('$catLetter. ${catNombre.toUpperCase()}');
-            for (final p in directWinners) {
-              addWinnerRow(p);
-            }
-          }
-        } else {
-          // Categoría sin subcategorías
-          final catWinners = comunes.where((p) {
-            final pCatId = p['premio_id_categoria'] ?? p['id_categoria_concurso'];
-            return pCatId == catId;
-          }).toList();
-
-          if (catWinners.isNotEmpty) {
-            addGroupHeader('$catLetter. ${catNombre.toUpperCase()}');
-            for (final p in catWinners) {
-              addWinnerRow(p);
-            }
-          }
-        }
-      }
-
-      // 4.2 Premios comunes restantes sin categoría
-      final unassigned = comunes.where((p) => !assignedPremiacionIds.contains(p['premiacion_id'])).toList();
-      if (unassigned.isNotEmpty) {
-        addGroupHeader('PREMIOS COMUNES - GENERAL');
-        for (final p in unassigned) {
-          addWinnerRow(p);
-        }
-      }
-
-      // 4.3 Galardones (id_tipo_premio = 1)
-      final galardones = premiaciones.where((p) => p['id_tipo_premio'] == 1).toList();
-      if (galardones.isNotEmpty) {
-        addGroupHeader('GALARDONES');
-        for (final p in galardones) {
-          addWinnerRow(p);
-        }
-      }
-
-      // 4.4 Premios Especiales (id_tipo_premio = 2)
-      final especiales = premiaciones.where((p) => p['id_tipo_premio'] == 2).toList();
-      if (especiales.isNotEmpty) {
-        addGroupHeader('PREMIOS ESPECIALES');
-        for (final p in especiales) {
-          addWinnerRow(p);
-        }
-      }
-
-      // 4.5 Otros premios restantes si los hubiera
-      final otrosRestantes = premiaciones.where((p) => !assignedPremiacionIds.contains(p['premiacion_id'])).toList();
-      if (otrosRestantes.isNotEmpty) {
-        addGroupHeader('OTROS PREMIOS');
-        for (final p in otrosRestantes) {
+      for (final grupo in grupos) {
+        addGroupHeader(grupo.header);
+        for (final p in grupo.ganadores) {
           addWinnerRow(p);
         }
       }
@@ -413,7 +262,15 @@ class ExcelReportsService {
     try {
       List<Map<String, dynamic>> premiaciones = [];
 
-      // 1. Consultar vía repositorio / API central
+      // 1. Obtener categorías y subcategorías para replicar el mismo ordenamiento que el Formato A
+      final catData = await _obtenerCategoriasYSubcategorias(
+        concurso: concurso,
+        dbHelper: dbHelper,
+      );
+      final categoriasRows = catData.categorias;
+      final subcategoriasRows = catData.subcategorias;
+
+      // 2. Consultar vía repositorio / API central
       if (premioRepo != null) {
         premiaciones = await premioRepo.getGanadoresByConcurso(concurso.id!);
       }
@@ -430,6 +287,9 @@ class ExcelReportsService {
               p.nombre as premio_nombre,
               p.monto as premio_monto,
               p.lugar as premio_lugar,
+              p.id_tipo_premio,
+              p.id_categoria as premio_id_categoria,
+              p.id_sub_categoria as premio_id_sub_categoria,
               a.id as artesania_id,
               a.nombre as artesania_nombre,
               a.descripcion as artesania_descripcion,
@@ -566,7 +426,14 @@ class ExcelReportsService {
       int counter = 1;
       int currentRow = 3;
 
-      for (final p in premiaciones) {
+      // Ordenar las premiaciones con la misma agrupación por rama/subrama del Formato A
+      final premiacionesOrdenadas = agruparGanadoresComoFormatoA(
+        premiaciones: premiaciones,
+        categoriasRows: categoriasRows,
+        subcategoriasRows: subcategoriasRows,
+      ).expand((g) => g.ganadores).toList();
+
+      for (final p in premiacionesOrdenadas) {
         final baseFolio = p['registro_folio']?.toString() ?? p['registro_id']?.toString() ?? '0';
         final isPieza2 = p['artesania_id'] == p['id_artesania_2'];
         final numRegistro = isPieza2 ? '$baseFolio-B' : '$baseFolio-A';
@@ -1299,6 +1166,181 @@ class ExcelReportsService {
   }
 
   // --- HELPERS INTERNOS ---
+
+  /// Obtiene las categorías y subcategorías del concurso desde el modelo o mediante fallback a SQLite.
+  static Future<({List<Map<String, dynamic>> categorias, List<Map<String, dynamic>> subcategorias})>
+      _obtenerCategoriasYSubcategorias({
+    required Concurso concurso,
+    AppDatabase? dbHelper,
+  }) async {
+    List<Map<String, dynamic>> categoriasRows = [];
+    List<Map<String, dynamic>> subcategoriasRows = [];
+
+    if (concurso.categorias.isNotEmpty) {
+      categoriasRows = concurso.categorias
+          .map((c) => {
+                'id': c.id,
+                'nombre': c.nombre,
+                'id_concurso': c.idConcurso ?? concurso.id,
+              })
+          .toList();
+      subcategoriasRows = concurso.categorias
+          .expand((c) => c.subcategorias)
+          .map((s) => {
+                'id': s.id,
+                'nombre': s.nombre,
+                'id_categoria': s.idCategoria,
+              })
+          .toList();
+    }
+
+    if (dbHelper != null && categoriasRows.isEmpty && concurso.id != null) {
+      try {
+        final db = await dbHelper.database;
+        categoriasRows = await db.query(
+          'categoria_concurso',
+          where: 'id_concurso = ?',
+          whereArgs: [concurso.id],
+          orderBy: 'id ASC',
+        );
+        subcategoriasRows = await db.rawQuery('''
+          SELECT s.* FROM sub_categoria_concurso s
+          JOIN categoria_concurso c ON s.id_categoria = c.id
+          WHERE c.id_concurso = ?
+          ORDER BY s.id ASC
+        ''', [concurso.id]);
+      } catch (_) {}
+    }
+
+    return (categorias: categoriasRows, subcategorias: subcategoriasRows);
+  }
+
+  /// Agrupa y ordena las premiaciones por Categoría/Subcategoría (Premios Comunes),
+  /// seguidas de Comunes sin categoría, Galardones, Premios Especiales y Otros.
+  static List<({String header, List<Map<String, dynamic>> ganadores})> agruparGanadoresComoFormatoA({
+    required List<Map<String, dynamic>> premiaciones,
+    required List<Map<String, dynamic>> categoriasRows,
+    required List<Map<String, dynamic>> subcategoriasRows,
+  }) {
+    final List<({String header, List<Map<String, dynamic>> ganadores})> grupos = [];
+    final Set<int> assignedPremiacionIds = {};
+
+    void addGroup(String header, List<Map<String, dynamic>> items) {
+      if (items.isEmpty) return;
+      grupos.add((header: header, ganadores: items));
+      for (final p in items) {
+        final id = p['premiacion_id'];
+        if (id is int) assignedPremiacionIds.add(id);
+      }
+    }
+
+    // 1. Premios Comunes (id_tipo_premio = 3) agrupados por Categoría y Subcategoría
+    final comunes = premiaciones.where((p) => p['id_tipo_premio'] == 3).toList();
+    int catCounter = 0;
+
+    for (final cat in categoriasRows) {
+      final catId = cat['id'] as int;
+      final rawCatNombre = cat['nombre']?.toString().trim() ?? 'Categoría';
+      final catNombre = rawCatNombre.replaceFirst(RegExp(r'^[A-Za-z]\.\s*'), '');
+
+      final catSubs = subcategoriasRows.where((s) => s['id_categoria'] == catId).toList();
+
+      // Verificar si la categoría tiene ganadores antes de asignarle letra
+      bool hasWinners = false;
+      if (catSubs.isNotEmpty) {
+        final subIds = catSubs.map((s) => s['id'] as int).toList();
+        for (final sub in catSubs) {
+          final subId = sub['id'] as int;
+          final subWinners = comunes.where((p) {
+            final pCatId = p['premio_id_categoria'] ?? p['id_categoria_concurso'];
+            final pSubCatId = p['premio_id_sub_categoria'] ?? p['id_sub_categoria_concurso'];
+            return (pCatId == catId || pCatId == null) && pSubCatId == subId;
+          }).toList();
+          if (subWinners.isNotEmpty) {
+            hasWinners = true;
+            break;
+          }
+        }
+        if (!hasWinners) {
+          final directWinners = comunes.where((p) {
+            final pCatId = p['premio_id_categoria'] ?? p['id_categoria_concurso'];
+            final pSubCatId = p['premio_id_sub_categoria'] ?? p['id_sub_categoria_concurso'];
+            return pCatId == catId && (pSubCatId == null || !subIds.contains(pSubCatId));
+          }).toList();
+          if (directWinners.isNotEmpty) hasWinners = true;
+        }
+      } else {
+        final catWinners = comunes.where((p) {
+          final pCatId = p['premio_id_categoria'] ?? p['id_categoria_concurso'];
+          return pCatId == catId;
+        }).toList();
+        if (catWinners.isNotEmpty) hasWinners = true;
+      }
+
+      if (!hasWinners) continue;
+
+      final catLetter = _categoryLetter(catCounter++);
+      final catLetterLower = catLetter.toLowerCase();
+
+      if (catSubs.isNotEmpty) {
+        final subIds = catSubs.map((s) => s['id'] as int).toList();
+        int subCounter = 1;
+
+        for (final sub in catSubs) {
+          final subId = sub['id'] as int;
+          final rawSubNombre = sub['nombre']?.toString().trim() ?? 'Subcategoría';
+          final subNombre = rawSubNombre.replaceFirst(RegExp(r'^[a-zA-Z]\.\d+\s*'), '');
+
+          final subWinners = comunes.where((p) {
+            final pCatId = p['premio_id_categoria'] ?? p['id_categoria_concurso'];
+            final pSubCatId = p['premio_id_sub_categoria'] ?? p['id_sub_categoria_concurso'];
+            return (pCatId == catId || pCatId == null) && pSubCatId == subId;
+          }).toList();
+
+          if (subWinners.isNotEmpty) {
+            final subCode = '$catLetterLower.$subCounter';
+            addGroup('$catLetter. ${catNombre.toUpperCase()} $subCode $subNombre', subWinners);
+            subCounter++;
+          }
+        }
+
+        // Ganadores de la categoría sin subcategoría
+        final directWinners = comunes.where((p) {
+          final pCatId = p['premio_id_categoria'] ?? p['id_categoria_concurso'];
+          final pSubCatId = p['premio_id_sub_categoria'] ?? p['id_sub_categoria_concurso'];
+          return pCatId == catId && (pSubCatId == null || !subIds.contains(pSubCatId));
+        }).toList();
+
+        addGroup('$catLetter. ${catNombre.toUpperCase()}', directWinners);
+      } else {
+        // Categoría sin subcategorías
+        final catWinners = comunes.where((p) {
+          final pCatId = p['premio_id_categoria'] ?? p['id_categoria_concurso'];
+          return pCatId == catId;
+        }).toList();
+
+        addGroup('$catLetter. ${catNombre.toUpperCase()}', catWinners);
+      }
+    }
+
+    // 2. Premios comunes restantes sin categoría
+    final unassigned = comunes.where((p) => !assignedPremiacionIds.contains(p['premiacion_id'])).toList();
+    addGroup('PREMIOS COMUNES - GENERAL', unassigned);
+
+    // 3. Galardones (id_tipo_premio = 1)
+    final galardones = premiaciones.where((p) => p['id_tipo_premio'] == 1).toList();
+    addGroup('GALARDONES', galardones);
+
+    // 4. Premios Especiales (id_tipo_premio = 2)
+    final especiales = premiaciones.where((p) => p['id_tipo_premio'] == 2).toList();
+    addGroup('PREMIOS ESPECIALES', especiales);
+
+    // 5. Otros premios restantes si los hubiera
+    final otrosRestantes = premiaciones.where((p) => !assignedPremiacionIds.contains(p['premiacion_id'])).toList();
+    addGroup('OTROS PREMIOS', otrosRestantes);
+
+    return grupos;
+  }
 
   static String _sanitizeName(String name) {
     return name.replaceAll(RegExp(r'[^\w\s-]'), '').trim().replaceAll(RegExp(r'\s+'), '_');
