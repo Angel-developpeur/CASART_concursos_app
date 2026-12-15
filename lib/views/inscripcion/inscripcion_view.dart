@@ -40,6 +40,12 @@ class _InscripcionViewState extends ConsumerState<InscripcionView>
   final _artNombreFocusNode = FocusNode(debugLabel: 'art_nombre');
   final _p1NombreFocusNode = FocusNode(debugLabel: 'p1_nombre');
   final _p2NombreFocusNode = FocusNode(debugLabel: 'p2_nombre');
+
+  // Llaves de sección para desplazamiento automático al cambiar el foco
+  final _seccionArtesanoKey = GlobalKey(debugLabel: 'seccion_artesano');
+  final _seccionPieza1Key = GlobalKey(debugLabel: 'seccion_pieza_1');
+  final _seccionPieza2Key = GlobalKey(debugLabel: 'seccion_pieza_2');
+  late GlobalKey? _activeSectionKey = _seccionArtesanoKey;
   Artesano? _selectedArtesano;
   bool _esNuevoArtesano = false;
 
@@ -987,8 +993,29 @@ class _InscripcionViewState extends ConsumerState<InscripcionView>
     }
   }
 
+  void _onSectionFocusChange(GlobalKey sectionKey, bool hasFocus) {
+    if (!hasFocus || _activeSectionKey == sectionKey) return;
+    _activeSectionKey = sectionKey;
+    _scrollToSection(sectionKey);
+  }
+
+  void _scrollToSection(GlobalKey sectionKey) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = sectionKey.currentContext;
+      if (ctx == null || !ctx.mounted) return;
+      Scrollable.ensureVisible(
+        ctx,
+        alignment: 0.02,
+        duration: const Duration(milliseconds: 350),
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
+
   void _limpiarFormulario() {
     setState(() {
+      _activeSectionKey = null;
       _selectedArtesano = null;
       _esNuevoArtesano = false;
       _limpiarCamposArtesano();
@@ -1024,7 +1051,9 @@ class _InscripcionViewState extends ConsumerState<InscripcionView>
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
+        _activeSectionKey = _seccionArtesanoKey;
         _busquedaCurpFocusNode.requestFocus();
+        _scrollToSection(_seccionArtesanoKey);
         if (_busquedaCurpCtrl.text.isNotEmpty) {
           _busquedaCurpCtrl.selection = TextSelection(
             baseOffset: 0,
@@ -1045,7 +1074,9 @@ class _InscripcionViewState extends ConsumerState<InscripcionView>
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
+        _activeSectionKey = _seccionArtesanoKey;
         _artNombreFocusNode.requestFocus();
+        _scrollToSection(_seccionArtesanoKey);
       }
     });
   }
@@ -1532,8 +1563,14 @@ class _InscripcionViewState extends ConsumerState<InscripcionView>
             const SizedBox(height: 20),
 
             // 1. SECCIÓN ARTESANO
-            Card(
-              child: Padding(
+            Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              onFocusChange: (hasFocus) =>
+                  _onSectionFocusChange(_seccionArtesanoKey, hasFocus),
+              child: Card(
+                key: _seccionArtesanoKey,
+                child: Padding(
                 padding: const EdgeInsets.all(20),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -2280,12 +2317,19 @@ class _InscripcionViewState extends ConsumerState<InscripcionView>
               ),
             ),
           ),
+          ),
 
           const SizedBox(height: 20),
 
           // 2. SECCIÓN PIEZA 1 (OBLIGATORIA)
-          Card(
-            child: Padding(
+          Focus(
+            canRequestFocus: false,
+            skipTraversal: true,
+            onFocusChange: (hasFocus) =>
+                _onSectionFocusChange(_seccionPieza1Key, hasFocus),
+            child: Card(
+              key: _seccionPieza1Key,
+              child: Padding(
               padding: const EdgeInsets.all(20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -2504,12 +2548,19 @@ class _InscripcionViewState extends ConsumerState<InscripcionView>
               ),
             ),
           ),
+          ),
 
           const SizedBox(height: 20),
 
           // 3. SECCIÓN PIEZA 2 (OPCIONAL)
-          Card(
-            child: Padding(
+          Focus(
+            canRequestFocus: false,
+            skipTraversal: true,
+            onFocusChange: (hasFocus) =>
+                _onSectionFocusChange(_seccionPieza2Key, hasFocus),
+            child: Card(
+              key: _seccionPieza2Key,
+              child: Padding(
               padding: const EdgeInsets.all(20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -2748,6 +2799,7 @@ class _InscripcionViewState extends ConsumerState<InscripcionView>
                 ],
               ),
             ),
+          ),
           ),
 
           const SizedBox(height: 24),
